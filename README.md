@@ -53,7 +53,7 @@ user, ok := authkit.UserFrom(r.Context())                      // inside a handl
 | `GET /auth/me` | The signed-in user as JSON (`id`, `email`, `name`, `roles`), or 401. |
 | `GET /auth/providers` | The sign-in methods on offer, for a login page built in JavaScript. |
 
-A failed login redirects to your login page with `?error=<code>`, where the code is one of `denied`, `invalid_state`, `provider_error`, `email_unverified`, `signup_closed`, `disabled` or `internal`. Show your own wording; `example/main.go` has a set.
+A failed login redirects to your login page with `?error=<code>`, where the code is one of `denied`, `invalid_state`, `provider_error`, `email_unverified`, `signup_closed`, `disabled`, `internal` or `wrong_host` (the login wasn't on `AUTH_BASE_URL`'s host). Show your own wording; `example/main.go` has a set.
 
 ### Middleware
 
@@ -93,6 +93,7 @@ All three reject cross-site state-changing requests.
 | `AUTH_SESSION_IDLE` | `720h` (30 days) | A session unused for this long ends. |
 | `AUTH_SESSION_MAX` | `2160h` (90 days) | A session ends this long after sign-in, however active. |
 | `AUTH_CLIENT_IP_HEADER` | none | Header holding the client address for rate limiting, e.g. `CF-Connecting-IP`. Set it only when nothing but your proxy can reach the app. |
+| `AUTH_LOGIN_ANY_HOST` | `false` | `true` lets a login start and finish on any host. By default both must be on `AUTH_BASE_URL`'s host, and a login elsewhere fails with `wrong_host` (logged with the host seen and the host wanted). Set it only behind a proxy that rewrites `Host`, which would otherwise fail every login. |
 
 The client secrets are the only secrets. There is no session signing key, because session cookies are random ids looked up in the database, not signed tokens.
 
@@ -144,6 +145,7 @@ The package asks GitHub for the `read:user` and `user:email` scopes and uses the
 | Session theft by script, or a planted cookie | The cookie is `HttpOnly`, `Secure`, `SameSite=Lax` with the `__Host-` prefix (no sibling subdomain can set it). A new id is issued on every sign-in. |
 | Sessions that live for ever | Idle and absolute expiry; deleting the row, disabling the user or `DeleteUserSessions` ends a session at once. |
 | CSRF on state-changing requests | Cross-site `POST`/`PUT`/`PATCH`/`DELETE` are refused using `Sec-Fetch-Site`, falling back to `Origin` against `Host` (Go's `http.CrossOriginProtection`). |
+| A session on a host other than `AUTH_BASE_URL`'s (a callback moved there by hand, e.g. onto an admin host behind other sign-in) | Logins and callbacks are refused on any other host (`wrong_host`, logged), unless `AUTH_LOGIN_ANY_HOST` is set. The provider only ever sends the browser back to `AUTH_BASE_URL`, so no real login is affected. |
 | Open redirect after login | The return path must be a path on the same site; anything else becomes `/`. |
 | Forged Cloudflare Access header | The token's signature, issuer (team domain), audience tag and expiry are verified on every request. A missing or bad token is "not signed in". |
 | A forged `X-Auth-UID` | Believed only on `AUTH_GATE_HOSTS`, whose requests the gate signs in and strips of any client `X-Auth-*`; ignored (and logged) on every other host. Only users in `AUTH_GATE_USERS` are accepted, and only as accounts that already exist. |
@@ -157,7 +159,7 @@ The package asks GitHub for the `read:user` and `user:email` scopes and uses the
 - **Wrap every route that needs a user** in `RequireUser` or `RequireRole`. Anything not wrapped is public. Authorisation beyond roles ("is this *your* record?") is the app's.
 - **Do not change state on `GET`.** The CSRF check, like `SameSite=Lax`, deliberately lets cross-site `GET` through so that links work.
 - **Prevent XSS.** A script running in your page can act as the user even though it cannot read the cookie. Set a Content-Security-Policy and escape output.
-- **Keep the proxy honest.** Behind a proxy, the `Host` header must reach the app unchanged. Set `AUTH_CLIENT_IP_HEADER` only if nothing but the proxy can reach the app (a NetworkPolicy, as the services have); otherwise anyone can pick their own rate-limit bucket.
+- **Keep the proxy honest.** Behind a proxy, the `Host` header must reach the app unchanged: logins are refused on any host but `AUTH_BASE_URL`'s, so a proxy that rewrites it fails every login with `wrong_host` (see `AUTH_LOGIN_ANY_HOST`). Set `AUTH_CLIENT_IP_HEADER` only if nothing but the proxy can reach the app (a NetworkPolicy, as the services have); otherwise anyone can pick their own rate-limit bucket.
 - **In `gate` mode, let nothing but the gate reach the app.** The gate strips a client's `X-Auth-UID`; another route in (a tunnel, a port-forward left open) would pass it through, so a NetworkPolicy should admit only the gate. The gate's own grants decide who reaches the app at all.
 - **In `access` mode, keep the Access application in place.** The package verifies tokens but Cloudflare decides who gets one. The sign-up policy still applies to people Access lets in.
 - **Protect the database and its backups.** They hold email addresses and, for ten minutes at a time, PKCE verifiers.

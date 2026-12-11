@@ -3,7 +3,6 @@ package authkit
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -77,11 +76,7 @@ func (g *gateAuthenticator) Authenticate(r *http.Request) (*User, error) {
 	if uid == "" {
 		return nil, ErrNoUser
 	}
-	host := strings.ToLower(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.TrimSuffix(host, ".")
+	host := requestHost(r)
 	if !slices.Contains(g.hosts, host) {
 		// Not through the gate's sign-in: a client may have sent it.
 		g.k.log.Warn("authkit: ignored the gate's user header on a host the gate doesn't sign in for", "host", host)

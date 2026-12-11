@@ -104,6 +104,12 @@ type Config struct {
 	// RatePerMinute turns the limit off.
 	RatePerMinute int
 	RateBurst     int
+	// LoginAnyHost lets a login start and finish on any host. By default
+	// both must be on BaseURL's host, where the provider sends the browser
+	// back and the session cookie is set: a login on another host fails with
+	// LoginErrWrongHost. Set it only behind a proxy that rewrites the Host
+	// header, which the default would refuse every login from.
+	LoginAnyHost bool
 	// ClientIPHeader names a header carrying the client address, e.g.
 	// "CF-Connecting-IP". Set it only when nothing but the trusted proxy can
 	// reach the app; otherwise clients can forge it. Empty uses RemoteAddr.
@@ -135,6 +141,7 @@ type Kit struct {
 	seedRoles   map[string][]string
 	signUp      SignUp
 	baseURL     string
+	loginHost   string // BaseURL's host name, lower case; "" allows any
 	prefix      string
 	loginPath   string
 	apiPrefixes []string
@@ -247,6 +254,9 @@ func New(cfg Config) (*Kit, error) {
 			return nil, fmt.Errorf("authkit: BaseURL %q must be https (http is allowed for localhost only)", cfg.BaseURL)
 		}
 		k.baseURL = u.Scheme + "://" + u.Host
+		if !cfg.LoginAnyHost {
+			k.loginHost = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		}
 	}
 	if k.secure {
 		k.cookieName, k.loginCookie = "__Host-"+name, "__Host-"+name+"-login"
@@ -371,4 +381,20 @@ func (k *Kit) sweep(r *http.Request) {
 	if err := k.store.DeleteExpired(r.Context(), now); err != nil {
 		k.log.Warn("authkit: deleting expired rows failed", "err", err)
 	}
+}
+
+// requestHost is the request's host name: lower case, without a port or a
+// trailing dot.
+func requestHost(r *http.Request) string {
+	host := strings.ToLower(r.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.TrimSuffix(host, ".")
+}
+
+// onLoginHost reports whether a login request is on BaseURL's host, or any
+// host is allowed.
+func (k *Kit) onLoginHost(r *http.Request) bool {
+	return k.loginHost == "" || requestHost(r) == k.loginHost
 }

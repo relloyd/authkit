@@ -39,6 +39,7 @@ var pages = template.Must(template.ParseFS(web, "web/*.html"))
 var loginErrors = map[string]string{
 	authkit.LoginErrDenied:          "Sign-in was cancelled.",
 	authkit.LoginErrInvalidState:    "That sign-in link had expired. Please try again.",
+	authkit.LoginErrWrongHost:       "Sign in from the site's main address.",
 	authkit.LoginErrProvider:        "The sign-in provider returned an error. Please try again.",
 	authkit.LoginErrEmailUnverified: "That account has no verified email address.",
 	authkit.LoginErrSignUpClosed:    "This app is not open to that address.",
