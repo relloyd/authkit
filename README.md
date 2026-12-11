@@ -11,15 +11,16 @@ Login for small Go web apps: "Continue with Google", "Continue with GitHub", ser
 - Not a user-management UI. It stores users and roles; your admin page decides what to show and change.
 - Not an implementation of OAuth or of any cryptography. The protocol work is done by [`golang.org/x/oauth2`](https://pkg.go.dev/golang.org/x/oauth2) and [`github.com/coreos/go-oidc/v3`](https://pkg.go.dev/github.com/coreos/go-oidc/v3).
 
-The package answers one question, "who is this request?", in three interchangeable ways, chosen by configuration:
+The package answers one question, "who is this request?", in four interchangeable ways, chosen by configuration:
 
 | Mode | Who signs the user in | Use it when |
 |---|---|---|
 | `session` | this package: Google or GitHub, then its own session cookie | the app is exposed directly and has its own login page |
 | `access` | Cloudflare Access, in front of the app; the package verifies the token Access attaches to each request | the app sits behind Access |
+| `gate` | [cosmic-gate](https://github.com/perkimon/cosmic-gate), a reverse proxy with its own sign-in; on its hosts the package maps the user it names (`X-Auth-UID`) to an existing account | some of the app's hostnames are behind the gate's sign-in |
 | `dev` | nobody: every request is one fixed user | local development only |
 
-Handlers see a `*authkit.User` in the request context whichever mode is on, and users are matched by verified email, so an app can start behind Cloudflare Access and move to its own login later without changing handlers or losing anyone's account. `access,session` accepts both during the move.
+Handlers see a `*authkit.User` in the request context whichever mode is on, and users are matched by verified email, so an app can start behind Cloudflare Access and move to its own login later without changing handlers or losing anyone's account. `access,session` accepts both during the move. `gate` combines with either: it only ever answers on the gate's hosts.
 
 ## Integration
 
@@ -76,12 +77,14 @@ All three reject cross-site state-changing requests.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AUTH_MODE` | required | `session`, `access`, `access,session` or `dev`. Settings for modes that are not selected are ignored, so this one value switches mode while the secrets stay in place. |
+| `AUTH_MODE` | required | `session`, `access`, `gate`, a comma-separated list of those, or `dev`. Settings for modes that are not selected are ignored, so this one value switches mode while the secrets stay in place. |
 | `AUTH_BASE_URL` | required for `session` | The app's public origin, e.g. `https://derp.example.com`. Must be `https`, except `http://localhost`. |
 | `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | none | Set both to offer Google. |
 | `AUTH_GITHUB_CLIENT_ID`, `AUTH_GITHUB_CLIENT_SECRET` | none | Set both to offer GitHub. `session` needs at least one provider. |
 | `AUTH_ACCESS_TEAM_DOMAIN` | required for `access` | The Zero Trust team domain, e.g. `myteam.cloudflareaccess.com`. |
 | `AUTH_ACCESS_AUD` | required for `access` | The Access application's audience (AUD) tag. |
+| `AUTH_GATE_HOSTS` | required for `gate` | Comma-separated hostnames the gate serves behind its sign-in for this app. `X-Auth-UID` is ignored on every other host. |
+| `AUTH_GATE_USERS` | required for `gate` | Comma-separated `uid=email`: the account each gate user signs in as. Any other gate user is refused (403); no account is ever created. |
 | `AUTH_DEV_USER` | required for `dev` | Email of the fixed user. Startup fails if this is set in any other mode. |
 | `AUTH_DEV_ROLES` | none | Comma-separated roles for the dev user. |
 | `AUTH_SIGNUP` | `closed` | `closed`, `allowlist` or `open`. |
@@ -143,6 +146,7 @@ The package asks GitHub for the `read:user` and `user:email` scopes and uses the
 | CSRF on state-changing requests | Cross-site `POST`/`PUT`/`PATCH`/`DELETE` are refused using `Sec-Fetch-Site`, falling back to `Origin` against `Host` (Go's `http.CrossOriginProtection`). |
 | Open redirect after login | The return path must be a path on the same site; anything else becomes `/`. |
 | Forged Cloudflare Access header | The token's signature, issuer (team domain), audience tag and expiry are verified on every request. A missing or bad token is "not signed in". |
+| A forged `X-Auth-UID` | Believed only on `AUTH_GATE_HOSTS`, whose requests the gate signs in and strips of any client `X-Auth-*`; ignored (and logged) on every other host. Only users in `AUTH_GATE_USERS` are accepted, and only as accounts that already exist. |
 | The dev user reaching production | `New` refuses `DevUser` alongside any provider or Access; `ConfigFromEnv` refuses a stray `AUTH_DEV_USER`; a warning is logged at startup. |
 | Brute force and pending-login flooding | Login, callback and logout are rate limited per client address (default 30 a minute, burst 10). |
 | Secrets in logs | Client secrets have a type that prints as `[redacted]`. Tokens, codes, state and cookie values are never logged. |
@@ -154,6 +158,7 @@ The package asks GitHub for the `read:user` and `user:email` scopes and uses the
 - **Do not change state on `GET`.** The CSRF check, like `SameSite=Lax`, deliberately lets cross-site `GET` through so that links work.
 - **Prevent XSS.** A script running in your page can act as the user even though it cannot read the cookie. Set a Content-Security-Policy and escape output.
 - **Keep the proxy honest.** Behind a proxy, the `Host` header must reach the app unchanged. Set `AUTH_CLIENT_IP_HEADER` only if nothing but the proxy can reach the app (a NetworkPolicy, as the services have); otherwise anyone can pick their own rate-limit bucket.
+- **In `gate` mode, let nothing but the gate reach the app.** The gate strips a client's `X-Auth-UID`; another route in (a tunnel, a port-forward left open) would pass it through, so a NetworkPolicy should admit only the gate. The gate's own grants decide who reaches the app at all.
 - **In `access` mode, keep the Access application in place.** The package verifies tokens but Cloudflare decides who gets one. The sign-up policy still applies to people Access lets in.
 - **Protect the database and its backups.** They hold email addresses and, for ten minutes at a time, PKCE verifiers.
 - **Look after the client secrets** (SealedSecrets), and rotate them at the provider if they leak.

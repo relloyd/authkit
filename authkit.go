@@ -76,8 +76,11 @@ type Config struct {
 	Providers []Provider
 	// Access enables the Cloudflare Access authenticator.
 	Access *AccessConfig
+	// Gate enables the cosmic-gate authenticator: on the gate's hosts, the
+	// user the gate signed in (its X-Auth-UID header) is an existing account.
+	Gate *GateConfig
 	// DevUser enables the development authenticator: every request is this
-	// user. New refuses it when Providers or Access is set.
+	// user. New refuses it when Providers, Access or Gate is set.
 	DevUser *DevUser
 
 	// SignUp decides who may create an account. The zero value is closed.
@@ -252,10 +255,10 @@ func New(cfg Config) (*Kit, error) {
 	}
 
 	// Authenticators.
-	hasReal := len(cfg.Providers) > 0 || cfg.Access != nil
+	hasReal := len(cfg.Providers) > 0 || cfg.Access != nil || cfg.Gate != nil
 	switch {
 	case cfg.DevUser != nil && hasReal:
-		return nil, errors.New("authkit: DevUser cannot be combined with Providers or Access; remove it outside local development")
+		return nil, errors.New("authkit: DevUser cannot be combined with Providers, Access or Gate; remove it outside local development")
 	case cfg.DevUser != nil:
 		dev, err := newDevAuthenticator(k, *cfg.DevUser)
 		if err != nil {
@@ -264,9 +267,18 @@ func New(cfg Config) (*Kit, error) {
 		k.log.Warn("authkit: development authenticator is on; every request is signed in", "user", normEmail(cfg.DevUser.Email))
 		k.auth = dev
 	case !hasReal:
-		return nil, errors.New("authkit: nothing to authenticate with; set Providers, Access or DevUser")
+		return nil, errors.New("authkit: nothing to authenticate with; set Providers, Access, Gate or DevUser")
 	}
 	var chain []Authenticator
+	// The gate first: on its hosts it is the front door, and it answers
+	// ErrNoUser everywhere else, so the others still decide there.
+	if cfg.Gate != nil {
+		g, err := newGateAuthenticator(k, *cfg.Gate)
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, g)
+	}
 	if len(cfg.Providers) > 0 {
 		if k.baseURL == "" {
 			return nil, errors.New("authkit: BaseURL is required when Providers are set")
