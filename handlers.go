@@ -21,6 +21,7 @@ const (
 	LoginErrSignUpClosed    = "signup_closed"    // genuine identity, not admitted by policy
 	LoginErrDisabled        = "disabled"         // the account is disabled
 	LoginErrInternal        = "internal"         // a fault on this side
+	LoginErrWrongHost       = "wrong_host"       // the login wasn't on BaseURL's host
 )
 
 // Register mounts the login handlers on mux under the configured prefix:
@@ -42,6 +43,14 @@ func (k *Kit) handleLogin(w http.ResponseWriter, r *http.Request) {
 	p, ok := k.providers[r.PathValue("provider")]
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	// The provider sends the browser back to BaseURL's host, and the login
+	// cookie set here would not go there: a login started elsewhere can
+	// only fail later, or succeed by someone moving the callback by hand.
+	if !k.onLoginHost(r) {
+		k.log.Warn("authkit: refused a login on a host that isn't BaseURL's", "provider", p.Name(), "host", requestHost(r), "want", k.loginHost)
+		k.failLogin(w, r, LoginErrWrongHost)
 		return
 	}
 	k.sweep(r)
@@ -84,6 +93,13 @@ func (k *Kit) handleCallback(w http.ResponseWriter, r *http.Request) {
 	p, ok := k.providers[r.PathValue("provider")]
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	// Only BaseURL's host gets a session from a callback: anywhere else, the
+	// callback was moved there by hand.
+	if !k.onLoginHost(r) {
+		k.log.Warn("authkit: refused a login callback on a host that isn't BaseURL's", "provider", p.Name(), "host", requestHost(r), "want", k.loginHost)
+		k.failLogin(w, r, LoginErrWrongHost)
 		return
 	}
 	ctx := r.Context()

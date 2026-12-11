@@ -358,7 +358,7 @@ func TestInsecureCookiesOnLocalhostOnly(t *testing.T) {
 	mux := http.NewServeMux()
 	k.Register(mux)
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth/login/github", nil))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://localhost:8080/auth/login/github", nil))
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "session-login" || cookies[0].Secure || !cookies[0].HttpOnly {
 		t.Errorf("localhost login cookie = %+v", cookies)
@@ -458,13 +458,21 @@ func TestConfigFromEnv(t *testing.T) {
 		if len(cfg.SeedRoles) != 2 || cfg.SeedRoles["grace@example.test"][0] != "admin" {
 			t.Errorf("seed roles = %v", cfg.SeedRoles)
 		}
-		if cfg.SessionIdleTTL != 168*time.Hour || cfg.SessionAbsoluteTTL != 720*time.Hour || cfg.ClientIPHeader != "CF-Connecting-IP" {
+		if cfg.SessionIdleTTL != 168*time.Hour || cfg.SessionAbsoluteTTL != 720*time.Hour || cfg.ClientIPHeader != "CF-Connecting-IP" || cfg.LoginAnyHost {
 			t.Errorf("cfg = %+v", cfg)
 		}
 		store, _ := newStore(t)
 		cfg.Store = store
 		if _, err := authkit.New(cfg); err != nil {
 			t.Errorf("New rejected the env config: %v", err)
+		}
+	})
+	t.Run("login on any host", func(t *testing.T) {
+		for v, want := range map[string]bool{"true": true, "1": true, "false": false} {
+			cfg, err := authkit.ConfigFromEnv(env(with(session, "AUTH_LOGIN_ANY_HOST", v)...))
+			if err != nil || cfg.LoginAnyHost != want {
+				t.Errorf("AUTH_LOGIN_ANY_HOST=%s: LoginAnyHost = %v (%v), want %v", v, cfg.LoginAnyHost, err, want)
+			}
 		}
 	})
 	t.Run("access ignores provider credentials", func(t *testing.T) {
@@ -511,6 +519,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"unknown sign-up":            with(session, "AUTH_SIGNUP", "maybe"),
 		"bad duration":               with(session, "AUTH_SESSION_IDLE", "a month"),
 		"negative duration":          with(session, "AUTH_SESSION_MAX", "-1h"),
+		"login any host not a bool":  with(session, "AUTH_LOGIN_ANY_HOST", "sometimes"),
 	}
 	for name, kv := range bad {
 		t.Run(name, func(t *testing.T) {

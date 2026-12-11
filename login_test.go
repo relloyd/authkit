@@ -557,3 +557,91 @@ func TestRateLimit(t *testing.T) {
 		}
 	}
 }
+
+// A login starts and finishes only on BaseURL's host: the provider sends the
+// browser back there, so a login elsewhere can only end in a session on the
+// wrong host if someone moves the callback there by hand.
+func TestLoginOnlyOnTheBaseURLHost(t *testing.T) {
+	const other = "admin.example.test"
+	// toProvider starts a login on the base host and returns the provider's
+	// redirect back, not yet delivered.
+	toProvider := func(t *testing.T, b *browser) *url.URL {
+		t.Helper()
+		resp, err := b.client.Get(b.a.srv.URL + "/auth/login/google")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		resp2, err := b.client.Get(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp2.Body.Close()
+		cb, err := url.Parse(resp2.Header.Get("Location"))
+		if err != nil || !strings.HasPrefix(cb.Path, "/auth/callback/") {
+			t.Fatalf("provider redirected to %q", resp2.Header.Get("Location"))
+		}
+		return cb
+	}
+	// onHost sends path with another Host header, carrying the cookies a
+	// browser would hold for that host: here, the login cookie. (Go's client
+	// leaves the jar's cookies out when Host differs from the URL's.)
+	onHost := func(b *browser, host, path string) hop {
+		req, _ := http.NewRequest(http.MethodGet, b.a.srv.URL+path, nil)
+		req.Host = host
+		for _, c := range b.client.Jar.Cookies(req.URL) {
+			req.AddCookie(c)
+		}
+		req.Header.Set("Accept", "text/html")
+		return last(b.do(req))
+	}
+
+	t.Run("a login started on another host", func(t *testing.T) {
+		a := newApp(t, nil)
+		b := a.browser()
+		end := onHost(b, other, "/auth/login/google")
+		if end.URL.Path != "/login" || end.URL.Query().Get("error") != authkit.LoginErrWrongHost {
+			t.Fatalf("login on %s ended at %s, want /login?error=%s", other, end.URL, authkit.LoginErrWrongHost)
+		}
+		if n := a.count("authkit_pending_logins"); n != 0 {
+			t.Errorf("refused login left %d pending logins", n)
+		}
+		if !strings.Contains(a.logs.String(), "refused a login on a host that isn't BaseURL's") || !strings.Contains(a.logs.String(), "host="+other) {
+			t.Errorf("no log line naming the host:\n%s", a.logs)
+		}
+	})
+
+	t.Run("a callback moved to another host", func(t *testing.T) {
+		a := newApp(t, nil)
+		b := a.browser()
+		cb := toProvider(t, b)
+		end := onHost(b, other, cb.RequestURI())
+		if end.URL.Path != "/login" || end.URL.Query().Get("error") != authkit.LoginErrWrongHost {
+			t.Fatalf("callback on %s ended at %s, want /login?error=%s", other, end.URL, authkit.LoginErrWrongHost)
+		}
+		if n := a.count("authkit_sessions"); n != 0 {
+			t.Fatalf("callback on another host made %d sessions", n)
+		}
+		if !strings.Contains(a.logs.String(), "refused a login callback on a host that isn't BaseURL's") {
+			t.Errorf("no log line:\n%s", a.logs)
+		}
+		// The refusal used nothing up: the same callback on the right host,
+		// written the way a browser might (trailing dot, port), still signs in.
+		host := strings.TrimPrefix(a.srv.URL, "https://")
+		h, port, _ := strings.Cut(host, ":")
+		end = onHost(b, h+".:"+port, cb.RequestURI())
+		if me := b.api("GET", "/auth/me"); me.Status != http.StatusOK {
+			t.Errorf("callback on the base host ended at %s, and /auth/me = %d\n%s", end.URL, me.Status, a.logs)
+		}
+	})
+
+	t.Run("LoginAnyHost allows it", func(t *testing.T) {
+		a := newApp(t, func(cfg *authkit.Config, _ *app) { cfg.LoginAnyHost = true })
+		b := a.browser()
+		cb := toProvider(t, b)
+		end := onHost(b, other, cb.RequestURI())
+		if n := a.count("authkit_sessions"); n != 1 {
+			t.Errorf("with LoginAnyHost, a callback on another host made %d sessions, want 1; ended at %s\n%s", n, end.URL, a.logs)
+		}
+	})
+}

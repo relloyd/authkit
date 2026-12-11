@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,6 +30,7 @@ import (
 //	AUTH_SESSION_IDLE          idle timeout as a Go duration, default 720h
 //	AUTH_SESSION_MAX           absolute lifetime as a Go duration, default 2160h
 //	AUTH_CLIENT_IP_HEADER      e.g. CF-Connecting-IP; only behind a trusted proxy
+//	AUTH_LOGIN_ANY_HOST        true: logins on any host, for a proxy that rewrites Host
 //
 // Provider credentials and Access settings outside the selected mode are
 // ignored, so AUTH_MODE alone switches between Access and own login while
@@ -52,6 +54,13 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 
 	cfg.BaseURL = get("AUTH_BASE_URL")
 	cfg.ClientIPHeader = get("AUTH_CLIENT_IP_HEADER")
+	if v := get("AUTH_LOGIN_ANY_HOST"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return cfg, fmt.Errorf("authkit: AUTH_LOGIN_ANY_HOST %q is not true or false", v)
+		}
+		cfg.LoginAnyHost = b
+	}
 
 	if slices.Contains(modes, "session") {
 		if id, secret := get("AUTH_GOOGLE_CLIENT_ID"), get("AUTH_GOOGLE_CLIENT_SECRET"); id != "" || secret != "" {
