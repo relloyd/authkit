@@ -127,6 +127,11 @@ type SignUp struct {
 	// Domains match exactly; subdomains are not included.
 	Allow []string
 	Mode  SignUpMode
+	// Admit, if set, is asked about an address the policy would turn away,
+	// and may admit it: for example, one the app has a pending invite for.
+	// It gets the address lower-cased and is not asked about addresses the
+	// policy or SeedRoles already admit. An error refuses the sign-in.
+	Admit func(ctx context.Context, email string) (bool, error)
 }
 
 func (s SignUp) allows(email string) bool {
@@ -207,7 +212,16 @@ func (k *Kit) userForEmail(ctx context.Context, id Identity) (*User, error) {
 		return nil, fmt.Errorf("authkit: look up email: %w", err)
 	}
 	if _, seeded := k.seedRoles[id.Email]; !seeded && !k.signUp.allows(id.Email) {
-		return nil, ErrSignUpClosed
+		if k.signUp.Admit == nil {
+			return nil, ErrSignUpClosed
+		}
+		ok, err := k.signUp.Admit(ctx, id.Email)
+		if err != nil {
+			return nil, fmt.Errorf("authkit: sign-up admit: %w", err)
+		}
+		if !ok {
+			return nil, ErrSignUpClosed
+		}
 	}
 	u, err = k.store.CreateUser(ctx, id.Email, id.Name, nil)
 	if errors.Is(err, ErrConflict) {
