@@ -67,6 +67,7 @@ All three reject cross-site state-changing requests.
 
 - A user is created the first time someone signs in, if the sign-up policy admits their address: `open` (anyone with a verified address), `allowlist` (named addresses and domains), or `closed` (nobody new; the default).
 - The same person arriving through Google and through GitHub is one user, because both report the same verified address. Each sign-in method is recorded as an identity keyed by the provider's own account id, so a later change of address at the provider does not move them to a different account.
+- `Config.SignUp.Admit` lets your app admit an address the policy would turn away, such as one it holds a pending invite for. It is asked only about those addresses, with the address lower-cased; an error refuses the sign-in (`internal`).
 - Roles are strings your app chooses. `AUTH_ADMIN_EMAILS` (or `Config.SeedRoles`) grants roles by address at sign-in, which is how the first admin gets in; a seeded address can always sign up. Grant and remove other roles through the store (`AddRoles`, `SetRoles`).
 - `sqlitestore` also has `ListUsers`, `SetDisabled` and `DeleteUser` for an admin page. Its tables are prefixed `authkit_` and live in your app's database file. Your own tables refer to `authkit_users.id`.
 - To keep users in a table you already have, implement the `Store` interface yourself.

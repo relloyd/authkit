@@ -3,6 +3,7 @@ package authkit_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -429,6 +430,68 @@ func TestSignUpPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.browser().mustLogin("google")
+	})
+}
+
+// Admit lets the app admit an address the policy would turn away (an invite, say),
+// and is asked about nothing else.
+func TestSignUpAdmit(t *testing.T) {
+	var asked []string
+	admit := func(_ context.Context, email string) (bool, error) {
+		asked = append(asked, email)
+		return email == "ada@example.test", nil
+	}
+	cases := []struct {
+		name   string
+		signUp authkit.SignUp
+		seed   map[string][]string
+		email  string
+		want   string // "" means admitted
+		asked  bool   // Admit was consulted
+	}{
+		{"closed: admitted", authkit.SignUp{Admit: admit}, nil, "Ada@Example.test", "", true},
+		{"closed: not admitted", authkit.SignUp{Admit: admit}, nil, "grace@example.test", authkit.LoginErrSignUpClosed, true},
+		{"allow-list miss: admitted", authkit.SignUp{Mode: authkit.SignUpAllowList, Allow: []string{"other.test"}, Admit: admit}, nil, "ada@example.test", "", true},
+		{"allow-list hit: not asked", authkit.SignUp{Mode: authkit.SignUpAllowList, Allow: []string{"example.test"}, Admit: admit}, nil, "grace@example.test", "", false},
+		{"open: not asked", authkit.SignUp{Mode: authkit.SignUpOpen, Admit: admit}, nil, "grace@example.test", "", false},
+		{"seeded: not asked", authkit.SignUp{Admit: admit}, map[string][]string{"grace@example.test": {"admin"}}, "grace@example.test", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			asked = nil
+			a := newApp(t, func(cfg *authkit.Config, _ *app) {
+				cfg.SignUp, cfg.SeedRoles = tc.signUp, tc.seed
+			})
+			a.issuer.SetUser("sub-1", tc.email, true)
+			b := a.browser()
+			if tc.want == "" {
+				b.mustLogin("google")
+			} else if code := b.loginError("google"); code != tc.want {
+				t.Errorf("error = %q, want %q", code, tc.want)
+			}
+			if got := len(asked) > 0; got != tc.asked {
+				t.Errorf("Admit asked %v, want asked %v", asked, tc.asked)
+			}
+			if tc.asked && asked[0] != strings.ToLower(tc.email) {
+				t.Errorf("Admit got %q, want the address lower-cased", asked[0])
+			}
+		})
+	}
+
+	t.Run("an error refuses the sign-in and makes no account", func(t *testing.T) {
+		a := newApp(t, func(cfg *authkit.Config, _ *app) {
+			cfg.SignUp = authkit.SignUp{Admit: func(context.Context, string) (bool, error) { return true, errors.New("database down") }}
+		})
+		a.issuer.SetUser("sub-1", "ada@example.test", true)
+		if code := a.browser().loginError("google"); code != authkit.LoginErrInternal {
+			t.Errorf("error = %q, want %q", code, authkit.LoginErrInternal)
+		}
+		if n := a.count("authkit_users"); n != 0 {
+			t.Errorf("%d users created", n)
+		}
+		if !strings.Contains(a.logs.String(), "database down") {
+			t.Errorf("the admit error was not logged: %s", a.logs.String())
+		}
 	})
 }
 
